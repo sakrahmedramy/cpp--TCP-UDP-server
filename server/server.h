@@ -7,6 +7,8 @@
 #include <unistd.h>
 #include <thread>
 #include <vector>
+#include <set>
+#include <mutex>
 #include <atomic>
 #include <csignal>
 #include "../common/protocol.h"
@@ -23,6 +25,8 @@ private:
     uint16_t udpPort;
       atomic<bool> running;
       vector<  thread> clientThreads;
+    set<int> clientSockets;      // open client sockets, so shutdown can wake their threads
+    mutex clientsMutex;
     AuthManager authManager;
     
     void setupTCPSocket() {
@@ -90,14 +94,22 @@ private:
                 continue;
             }
             
+            {
+                lock_guard<mutex> lock(clientsMutex);
+                clientSockets.insert(clientSocket);
+            }
+
             // Create new thread for client
             clientThreads.emplace_back([this, clientSocket, clientAddr]() {
+                ClientHandler handler(clientSocket, clientAddr, authManager);
                 try {
-                    ClientHandler handler(clientSocket, clientAddr, authManager);
                     handler.handle();
                 } catch (const   exception& e) {
                     globalLogger.error("Client handler exception: " +   string(e.what()));
                 }
+                // Forget the socket before the handler closes it
+                lock_guard<mutex> lock(clientsMutex);
+                clientSockets.erase(clientSocket);
             });
         }
     }
@@ -110,6 +122,7 @@ private:
         while (running) {
             ssize_t received = recvfrom(udpSocket, buffer, BUFFER_SIZE, 0,
                                        (struct sockaddr*)&clientAddr, &addrLen);
+            if (!running) break;
             if (received < 0) {
                 if (running) {
                     globalLogger.error("Failed to receive UDP message");
@@ -136,7 +149,8 @@ public:
     }
     
     ~Server() {
-        stop();
+        if (tcpSocket >= 0) close(tcpSocket);
+        if (udpSocket >= 0) close(udpSocket);
     }
     
     void start() {
@@ -156,6 +170,17 @@ public:
             // Wait for threads
             tcpThread.join();
             udpThread.join();
+
+            // Accept loop is over: wake up the client threads and wait for them
+            globalLogger.info("Stopping server...");
+            {
+                lock_guard<mutex> lock(clientsMutex);
+                for (int s : clientSockets) shutdown(s, SHUT_RDWR);
+            }
+            for (auto& t : clientThreads) {
+                if (t.joinable()) t.join();
+            }
+            globalLogger.info("Server stopped");
             
         } catch (const   exception& e) {
             globalLogger.critical("Server error: " +   string(e.what()));
@@ -163,28 +188,13 @@ public:
         }
     }
     
+    // Called from the signal handler, so it only does async-signal-safe work:
+    // it sets a flag and wakes up the threads blocked in accept() and recvfrom().
     void stop() {
-        if (running) {
-            globalLogger.info("Stopping server...");
-            running = false;
-            
-            if (tcpSocket >= 0) {
-                close(tcpSocket);
-            }
-            if (udpSocket >= 0) {
-                close(udpSocket);
-            }
-            
-            // Wait for all client threads
-            for (auto& thread : clientThreads) {
-                if (thread.joinable()) {
-                    thread.join();
-                }
-            }
-            
-            globalLogger.info("Server stopped");
-        }
+        running = false;
+        if (tcpSocket >= 0) shutdown(tcpSocket, SHUT_RDWR);
+        if (udpSocket >= 0) shutdown(udpSocket, SHUT_RDWR);
     }
 };
 
-#endif 
+#endif

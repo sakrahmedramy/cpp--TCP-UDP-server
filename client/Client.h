@@ -1,7 +1,11 @@
 #ifndef CLIENT_H
 #define CLIENT_H
-using namespace std;
 #include <string>
+#include <thread>
+#include <atomic>
+#include "../common/protocol.h"
+
+using namespace std;
 
 class Client {
 private:
@@ -9,7 +13,10 @@ private:
     int udpSocket;
     string serverIP;
     int serverPort;
-    bool connected;
+    atomic<bool> connected;      // shared by the main thread and the receiver thread
+    thread receiver;
+
+    bool sendMessage(MessageType type, const void* payload, uint32_t size);
 
     void receiveMessages();
 

@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <thread>
+#include <ctime>
 
 using namespace std;
 
@@ -46,7 +47,7 @@ bool Client::connectTCP() {
     connected = true;
     cout << "[INFO] Connected to server via TCP" << endl;
     
-    thread(&Client::receiveMessages, this).detach();
+    receiver = thread(&Client::receiveMessages, this);
     return true;
 }
 
@@ -99,8 +100,7 @@ void Client::authenticate(const string& username, const string& password) {
     authReq.username[sizeof(authReq.username) - 1] = '\0';
     authReq.password[sizeof(authReq.password) - 1] = '\0';
 
-    ssize_t sent = send(tcpSocket, &authReq, sizeof(authReq), 0);
-    if (sent < 0) {
+    if (!sendMessage(MessageType::AUTH_REQUEST, &authReq, sizeof(authReq))) {
         cerr << "[ERROR] Failed to send authentication request" << endl;
         return;
     }
@@ -118,65 +118,79 @@ void Client::sendCommand(const string& command) {
     strncpy(msg.data, command.c_str(), sizeof(msg.data) - 1);
     msg.data[sizeof(msg.data) - 1] = '\0';
 
-    ssize_t sent = send(tcpSocket, &msg, sizeof(msg), 0);
-    if (sent < 0) {
+    if (!sendMessage(MessageType::DATA_REQUEST, &msg, sizeof(msg))) {
         cerr << "[ERROR] Failed to send command" << endl;
     } else {
         cout << "[INFO] Command sent: " << command << endl;
     }
 }
 
+// Every message on TCP is: header (type, length, timestamp), then `length` bytes of payload.
+bool Client::sendMessage(MessageType type, const void* payload, uint32_t size) {
+    MessageHeader header;
+    header.type = type;
+    header.length = size;
+    header.timestamp = time(nullptr);
+
+    if (send(tcpSocket, &header, sizeof(header), MSG_NOSIGNAL) != static_cast<ssize_t>(sizeof(header))) {
+        return false;
+    }
+    if (size > 0 && send(tcpSocket, payload, size, MSG_NOSIGNAL) != static_cast<ssize_t>(size)) {
+        return false;
+    }
+    return true;
+}
+
 void Client::receiveMessages() {
-    char buffer[4096];
-    
+    char buffer[BUFFER_SIZE];
+
     while (connected) {
-        ssize_t received = recv(tcpSocket, buffer, sizeof(buffer), 0);
-        
-        if (received <= 0) {
-            if (received == 0) {
-                cout << "\n[INFO] Server closed connection" << endl;
-            } else {
-                cerr << "[ERROR] Error receiving data" << endl;
-            }
-            connected = false;
+        // 1. Read the header first: it says what comes next and how long it is
+        MessageHeader header;
+        ssize_t received = recv(tcpSocket, &header, sizeof(header), MSG_WAITALL);
+        if (received != static_cast<ssize_t>(sizeof(header))) {
+            if (connected) cout << "\n[INFO] Server closed connection" << endl;
+            break;
+        }
+        if (header.length > sizeof(buffer)) {
+            cerr << "[ERROR] Message too large" << endl;
             break;
         }
 
-        if (received == sizeof(AuthResponse)) {
+        // 2. Read exactly header.length bytes of payload
+        memset(buffer, 0, sizeof(buffer));
+        if (header.length > 0) {
+            received = recv(tcpSocket, buffer, header.length, MSG_WAITALL);
+            if (received != static_cast<ssize_t>(header.length)) {
+                cerr << "[ERROR] Incomplete message" << endl;
+                break;
+            }
+        }
+
+        // 3. Decide by type, not by size
+        if (header.type == MessageType::AUTH_RESPONSE) {
             AuthResponse* authResp = reinterpret_cast<AuthResponse*>(buffer);
             if (authResp->status == AuthStatus::SUCCESS) {
-                cout << "\n✓ Authentication successful!" << endl;
-                cout << "Role: ";
+                cout << "\n✓ Authentication successful! Role: ";
                 switch (authResp->role) {
                     case UserRole::ADMIN: cout << "ADMIN"; break;
                     case UserRole::USER: cout << "USER"; break;
                     case UserRole::GUEST: cout << "GUEST"; break;
                 }
                 cout << endl;
+            } else if (authResp->status == AuthStatus::ACCOUNT_LOCKED) {
+                cout << "\n✗ Authentication failed: account locked" << endl;
             } else {
-                cout << "\n✗ Authentication failed: ";
-                switch (authResp->status) {
-                    case AuthStatus::INVALID_CREDENTIALS:
-                        cout << "Invalid credentials";
-                        break;
-                    case AuthStatus::ACCOUNT_LOCKED:
-                        cout << "Account locked";
-                        break;
-                    case AuthStatus::INSUFFICIENT_PRIVILEGES:
-                        cout << "Insufficient privileges";
-                        break;
-                    default:
-                        cout << authResp->message;
-                }
-                cout << endl;
+                cout << "\n✗ Authentication failed: invalid credentials" << endl;
             }
-        } 
-        else if (received >= sizeof(DataMessage)) {
-            DataMessage* dataMsg = reinterpret_cast<DataMessage*>(buffer);
-            cout << "\nServer: " << dataMsg->data << endl;
-            cout << "> " << flush;
+        } else if (header.type == MessageType::DATA_RESPONSE) {
+            cout << "\nServer: " << reinterpret_cast<DataMessage*>(buffer)->data << endl;
+        } else if (header.type == MessageType::ERROR) {
+            cout << "\nServer error: " << reinterpret_cast<DataMessage*>(buffer)->data << endl;
         }
+        cout << "> " << flush;
     }
+    connected = false;
 }
 
 void Client::run() {
@@ -217,6 +231,8 @@ void Client::disconnect() {
     connected = false;
     
     if (tcpSocket >= 0) {
+        shutdown(tcpSocket, SHUT_RDWR);           // wakes up the receiver thread
+        if (receiver.joinable()) receiver.join();
         close(tcpSocket);
         tcpSocket = -1;
         cout << "[INFO] TCP connection closed" << endl;
@@ -227,4 +243,4 @@ void Client::disconnect() {
         udpSocket = -1;
         cout << "[INFO] UDP socket closed" << endl;
     }
-}
+}

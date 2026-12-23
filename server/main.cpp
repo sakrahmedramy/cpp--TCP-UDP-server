@@ -11,7 +11,7 @@ Server* globalServer = nullptr;
   atomic<bool> shutdownRequested(false);
 
 void signalHandler(int signum) {
-      cout << "\nInterrupt signal (" << signum << ") received." <<   endl;
+    (void)signum;
     shutdownRequested = true;
     if (globalServer) {
         globalServer->stop();
@@ -38,7 +38,7 @@ int main(int argc, char* argv[]) {
       cout << "UDP Port: " << udpPort <<   endl;
       cout << "\nDefault users:" <<   endl;
       cout << "  admin/admin123 (ADMIN)" <<   endl;
-      cout << "  user1/password1 (USER)" <<   endl;
+      cout << "  user/user123 (USER)" <<   endl;
       cout << "  guest/guest123 (GUEST)" <<   endl;
     
     try {
@@ -54,4 +54,4 @@ int main(int argc, char* argv[]) {
     
       cout << "Server shutdown complete" <<   endl;
     return 0;
-}
+}

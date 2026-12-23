@@ -51,13 +51,13 @@ private:
         header.timestamp = time(nullptr);
         
         // Send header
-        if (send(clientSocket, &header, sizeof(MessageHeader), 0) != sizeof(MessageHeader)) {
+        if (send(clientSocket, &header, sizeof(MessageHeader), MSG_NOSIGNAL) != sizeof(MessageHeader)) {
             return false;
         }
         
         // Send payload if any
         if (payloadSize > 0) {
-            if (send(clientSocket, payload, payloadSize, 0) != static_cast<ssize_t>(payloadSize)) {
+            if (send(clientSocket, payload, payloadSize, MSG_NOSIGNAL) != static_cast<ssize_t>(payloadSize)) {
                 return false;
             }
         }
