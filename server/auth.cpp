@@ -2,6 +2,7 @@
 #include <openssl/sha.h>
 #include <sstream>
 #include <iomanip>
+#include <random>
 
 // UserAccount constructors
 UserAccount::UserAccount() 
@@ -116,4 +117,26 @@ void AuthManager::unlockAccount(const string& username) {
         it->second.isLocked = false;
         it->second.failedAttempts = 0;
     }
+}
+
+uint64_t AuthManager::openSession() {
+    lock_guard<mutex> lock(authMutex);
+
+    // random_device reads random bits from the system, so a token is hard to guess
+    random_device random;
+    uint64_t token;
+    do {
+        token = (static_cast<uint64_t>(random()) << 32) | random();
+    } while (token == 0 || !sessions.insert(token).second);   // 0 means "no session"
+    return token;
+}
+
+bool AuthManager::isValidSession(uint64_t token) {
+    lock_guard<mutex> lock(authMutex);
+    return sessions.count(token) > 0;
+}
+
+void AuthManager::closeSession(uint64_t token) {
+    lock_guard<mutex> lock(authMutex);
+    sessions.erase(token);
 }

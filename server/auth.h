@@ -3,6 +3,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <mutex>
 #include "../common/protocol.h"
 
@@ -22,6 +23,7 @@ struct UserAccount {
 class AuthManager {
 private:
     unordered_map<string, UserAccount> users;
+    unordered_set<uint64_t> sessions;    // tokens of the clients that are logged in
     mutex authMutex;
     const int MAX_FAILED_ATTEMPTS = 3;
     
@@ -33,6 +35,11 @@ public:
     AuthStatus authenticate(const string& username, const string& password, UserRole& outRole);
     bool hasPermission(UserRole role, UserRole requiredRole);
     void unlockAccount(const string& username);
+
+    // A session starts at login and ends when the TCP client disconnects
+    uint64_t openSession();
+    bool isValidSession(uint64_t token);
+    void closeSession(uint64_t token);
 };
 
 #endif 

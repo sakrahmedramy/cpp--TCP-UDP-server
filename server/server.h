@@ -132,11 +132,24 @@ private:
             
               string clientIP =   string(inet_ntoa(clientAddr.sin_addr)) + ":" + 
                                     to_string(ntohs(clientAddr.sin_port));
-            globalLogger.info("UDP message from " + clientIP + ": " + 
-                              string(buffer, received));
-            
-            // Echo back
-              string response = "UDP Echo: " +   string(buffer, received);
+
+            // UDP has no connection, so every message must bring the token from login
+            uint64_t token = 0;
+            string text;
+            if (received >= static_cast<ssize_t>(sizeof(token))) {
+                memcpy(&token, buffer, sizeof(token));
+                token = be64toh(token);
+                text = string(buffer + sizeof(token), received - sizeof(token));
+            }
+
+            string response;
+            if (authManager.isValidSession(token)) {
+                globalLogger.info("UDP message from " + clientIP + ": " + text);
+                response = "UDP Echo: " + text;
+            } else {
+                globalLogger.warning("UDP message without login from " + clientIP);
+                response = "Not authenticated";
+            }
             sendto(udpSocket, response.c_str(), response.length(), 0,
                    (struct sockaddr*)&clientAddr, addrLen);
         }

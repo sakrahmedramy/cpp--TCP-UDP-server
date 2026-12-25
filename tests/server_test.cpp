@@ -19,6 +19,7 @@ static sockaddr_in localAddress(uint16_t port) {
 class TestClient {
 public:
     int sock = -1;
+    uint64_t token = 0;          // received at login
 
     TestClient() {
         sockaddr_in addr = localAddress(TCP_PORT);
@@ -37,7 +38,7 @@ public:
 
     // Header and payload as one block of bytes
     static string message(MessageType type, const void* payload, uint32_t size) {
-        MessageHeader header{type, size, 0};
+        MessageHeader header{type, htonl(size), 0};
         return string((char*)&header, sizeof(header)) + string(size > 0 ? (const char*)payload : "", size);
     }
     static string text(MessageType type, const string& words) {
@@ -60,7 +61,7 @@ public:
     bool receive(MessageType& type, string& payload) {
         MessageHeader header;
         if (recv(sock, &header, sizeof(header), MSG_WAITALL) != (ssize_t)sizeof(header)) return false;
-        uint32_t length = header.length;
+        uint32_t length = ntohl(header.length);
         payload.assign(length, '\0');
         if (length > 0 && recv(sock, &payload[0], length, MSG_WAITALL) != (ssize_t)length) return false;
         type = header.type;
@@ -77,7 +78,9 @@ public:
         MessageType type;
         string payload;
         if (!receive(type, payload) || type != MessageType::AUTH_RESPONSE) return AuthStatus::SERVER_ERROR;
-        return reinterpret_cast<const AuthResponse*>(payload.data())->status;
+        const AuthResponse* response = reinterpret_cast<const AuthResponse*>(payload.data());
+        token = be64toh(response->token);
+        return response->status;
     }
 };
 
@@ -162,7 +165,7 @@ TEST_F(ServerTest, MessagesSentTogetherAreSeparated) {
 
 TEST_F(ServerTest, TooBigLengthClosesTheConnection) {
     TestClient client;
-    MessageHeader header{MessageType::DATA_REQUEST, 1000000, 0};   // the buffer has 4096
+    MessageHeader header{MessageType::DATA_REQUEST, htonl(1000000), 0};   // the buffer has 4096
     client.sendBytes(string((char*)&header, sizeof(header)));
 
     char byte;
@@ -184,17 +187,62 @@ TEST_F(ServerTest, TenClientsAtTheSameTime) {
     }
 }
 
-TEST_F(ServerTest, UdpMessageIsSentBack) {
+// Sends one UDP message and returns the answer
+static string udpAnswer(uint64_t token, const string& words) {
     int sock = socket(AF_INET, SOCK_DGRAM, 0);
     timeval limit{3, 0};
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
     sockaddr_in addr = localAddress(UDP_PORT);
-    sendto(sock, "ping", 4, 0, (sockaddr*)&addr, sizeof(addr));
+
+    uint64_t networkToken = htobe64(token);
+    string bytes = string((char*)&networkToken, sizeof(networkToken)) + words;
+    sendto(sock, bytes.data(), bytes.size(), 0, (sockaddr*)&addr, sizeof(addr));
 
     char buffer[100] = {};
     recv(sock, buffer, sizeof(buffer) - 1, 0);
     close(sock);
-    EXPECT_STREQ(buffer, "UDP Echo: ping");
+    return buffer;
+}
+
+TEST_F(ServerTest, UdpWithTheTokenFromLoginIsAnswered) {
+    TestClient client;
+    client.sendBytes(TestClient::login("user", "user123"));
+    EXPECT_EQ(client.receiveLogin(), AuthStatus::SUCCESS);
+
+    EXPECT_EQ(udpAnswer(client.token, "ping"), "UDP Echo: ping");
+}
+
+TEST_F(ServerTest, UdpWithoutLoginIsRefused) {
+    EXPECT_EQ(udpAnswer(0, "ping"), "Not authenticated");
+    EXPECT_EQ(udpAnswer(12345, "ping"), "Not authenticated");
+}
+
+TEST_F(ServerTest, UdpTokenStopsWorkingAfterDisconnect) {
+    uint64_t token;
+    {
+        TestClient client;
+        client.sendBytes(TestClient::login("user", "user123"));
+        client.receiveLogin();
+        token = client.token;
+        EXPECT_EQ(udpAnswer(token, "ping"), "UDP Echo: ping");
+        client.sendBytes(TestClient::message(MessageType::DISCONNECT, nullptr, 0));
+        char byte;
+        EXPECT_EQ(recv(client.sock, &byte, 1, 0), 0);      // the server closed the connection
+    }
+    EXPECT_EQ(udpAnswer(token, "ping"), "Not authenticated");
+}
+
+// 1024 = 0x00000400. The network order puts the big byte first: 00 00 04 00
+TEST_F(ServerTest, LengthIsSentInNetworkByteOrder) {
+    TestClient client;
+    client.sendBytes(TestClient::text(MessageType::DATA_REQUEST, "hello"));
+
+    unsigned char header[sizeof(MessageHeader)] = {};
+    recv(client.sock, header, sizeof(header), MSG_WAITALL);
+    EXPECT_EQ(header[1], 0x00);
+    EXPECT_EQ(header[2], 0x00);
+    EXPECT_EQ(header[3], 0x04);
+    EXPECT_EQ(header[4], 0x00);
 }
 
 // The old bug: Ctrl+C waited forever if a client was still connected

@@ -15,6 +15,7 @@ private:
     int serverPort;
     atomic<bool> connected;      // shared by the main thread and the receiver thread
     thread receiver;
+    atomic<uint64_t> token;      // received at login, sent with every UDP message; 0 = not logged in
 
     bool sendMessage(MessageType type, const void* payload, uint32_t size);
 

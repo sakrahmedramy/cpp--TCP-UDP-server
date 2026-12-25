@@ -38,6 +38,15 @@ TEST_F(AuthTest, GoodLoginResetsTheCounter) {
     EXPECT_EQ(auth.authenticate("user", "bad", role), AuthStatus::INVALID_CREDENTIALS);
 }
 
+TEST_F(AuthTest, SessionWorksUntilItIsClosed) {
+    uint64_t token = auth.openSession();
+    EXPECT_TRUE(auth.isValidSession(token));
+    EXPECT_FALSE(auth.isValidSession(token + 1));
+
+    auth.closeSession(token);
+    EXPECT_FALSE(auth.isValidSession(token));
+}
+
 TEST_F(AuthTest, OnlyAdminHasAdminPermission) {
     EXPECT_TRUE(auth.hasPermission(UserRole::ADMIN, UserRole::ADMIN));
     EXPECT_FALSE(auth.hasPermission(UserRole::USER, UserRole::ADMIN));

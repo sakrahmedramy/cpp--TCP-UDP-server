@@ -2,6 +2,8 @@
 #define PROTOCOL_H
 
 #include <cstdint>
+#include <arpa/inet.h>   // htonl, ntohl
+#include <endian.h>      // htobe64, be64toh
 
 // Protocol constants
 #define BUFFER_SIZE 4096
@@ -38,6 +40,7 @@ enum class AuthStatus : uint8_t {
 };
 
 // Message header structure
+// length and timestamp travel in network byte order (big byte first)
 struct MessageHeader {
     MessageType type;
     uint32_t length;
@@ -54,7 +57,14 @@ struct AuthRequest {
 struct AuthResponse {
     AuthStatus status;
     UserRole role;
+    uint64_t token;                  // proves the login in UDP messages; network byte order
     char message[MAX_MESSAGE_LEN];
+} __attribute__((packed));
+
+// UDP message: the token received at login, then the text
+struct UdpMessage {
+    uint64_t token;                  // network byte order
+    char data[MAX_MESSAGE_LEN];
 } __attribute__((packed));
 
 // Generic data message

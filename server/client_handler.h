@@ -21,6 +21,7 @@ private:
     AuthManager& authManager;
     bool authenticated;
     UserRole clientRole;
+    uint64_t sessionToken;       // 0 = not logged in
     string clientIP;
     
     bool receiveMessage(MessageHeader& header, void* payload, size_t maxPayloadSize) {
@@ -29,6 +30,8 @@ private:
         if (received != sizeof(MessageHeader)) {
             return false;
         }
+        header.length = ntohl(header.length);
+        header.timestamp = be64toh(header.timestamp);
         
         // Receive payload if any
         if (header.length > 0) {
@@ -47,8 +50,8 @@ private:
     bool sendMessage(MessageType type, const void* payload, uint32_t payloadSize) {
         MessageHeader header;
         header.type = type;
-        header.length = payloadSize;
-        header.timestamp = time(nullptr);
+        header.length = htonl(payloadSize);
+        header.timestamp = htobe64(time(nullptr));
         
         // Send header
         if (send(clientSocket, &header, sizeof(MessageHeader), MSG_NOSIGNAL) != sizeof(MessageHeader)) {
@@ -74,8 +77,14 @@ private:
         authResp.status = authManager.authenticate(username, password, clientRole);
         authResp.role = clientRole;
         
+        // A new login replaces the old session
+        authManager.closeSession(sessionToken);
+        sessionToken = 0;
+        
         if (authResp.status == AuthStatus::SUCCESS) {
             authenticated = true;
+            sessionToken = authManager.openSession();
+            authResp.token = htobe64(sessionToken);
             strcpy(authResp.message, "Authentication successful");
             globalLogger.info("Client " + clientIP + " authenticated as " + username);
         } else {
@@ -135,11 +144,12 @@ private:
 public:
     ClientHandler(int socket, struct sockaddr_in addr, AuthManager& authMgr) 
         : clientSocket(socket), clientAddr(addr), authManager(authMgr),
-          authenticated(false), clientRole(UserRole::GUEST) {
+          authenticated(false), clientRole(UserRole::GUEST), sessionToken(0) {
         clientIP = string(inet_ntoa(clientAddr.sin_addr)) + ":" + to_string(ntohs(clientAddr.sin_port));
     }
     
     ~ClientHandler() {
+        authManager.closeSession(sessionToken);
         close(clientSocket);
     }
     

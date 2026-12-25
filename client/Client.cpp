@@ -7,11 +7,12 @@
 #include <arpa/inet.h>
 #include <thread>
 #include <ctime>
+#include <algorithm>
 
 using namespace std;
 
 Client::Client(const string& ip, int port) 
-    : tcpSocket(-1), udpSocket(-1), serverIP(ip), serverPort(port), connected(false) {
+    : tcpSocket(-1), udpSocket(-1), serverIP(ip), serverPort(port), connected(false), token(0) {
 }
 
 Client::~Client() {
@@ -58,6 +59,12 @@ bool Client::setupUDP() {
         return false;
     }
 
+    // UDP can lose messages, so never wait more than 1 second for an answer
+    struct timeval limit;
+    limit.tv_sec = 1;
+    limit.tv_usec = 0;
+    setsockopt(udpSocket, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+
     cout << "[INFO] UDP socket created" << endl;
     return true;
 }
@@ -67,6 +74,10 @@ void Client::sendUDP(const string& message) {
         cerr << "[ERROR] UDP socket not initialized" << endl;
         return;
     }
+    if (token == 0) {
+        cerr << "[ERROR] Log in before sending UDP messages" << endl;
+        return;
+    }
 
     struct sockaddr_in serverAddr;
     memset(&serverAddr, 0, sizeof(serverAddr));
@@ -74,17 +85,29 @@ void Client::sendUDP(const string& message) {
     serverAddr.sin_port = htons(serverPort + 1);
     inet_pton(AF_INET, serverIP.c_str(), &serverAddr.sin_addr);
 
-    DataMessage msg;
-    strncpy(msg.data, message.c_str(), sizeof(msg.data) - 1);
-    msg.data[sizeof(msg.data) - 1] = '\0';
+    // An answer that came too late for the last message must not be shown for this one
+    char answer[BUFFER_SIZE];
+    while (recv(udpSocket, answer, sizeof(answer), MSG_DONTWAIT) > 0) {}
 
-    ssize_t sent = sendto(udpSocket, &msg, sizeof(msg), 0, 
+    UdpMessage msg;
+    msg.token = htobe64(token);
+    size_t length = min(message.length(), sizeof(msg.data));
+    memcpy(msg.data, message.c_str(), length);
+
+    ssize_t sent = sendto(udpSocket, &msg, sizeof(msg.token) + length, 0, 
                           (struct sockaddr*)&serverAddr, sizeof(serverAddr));
     
     if (sent < 0) {
         cerr << "[ERROR] Failed to send UDP message" << endl;
+        return;
+    }
+    cout << "[INFO] Sent UDP message: " << message << endl;
+
+    ssize_t received = recv(udpSocket, answer, sizeof(answer), 0);
+    if (received < 0) {
+        cout << "[INFO] No UDP answer after 1 second" << endl;
     } else {
-        cout << "[INFO] Sent UDP message: " << message << endl;
+        cout << "Server (UDP): " << string(answer, received) << endl;
     }
 }
 
@@ -129,8 +152,8 @@ void Client::sendCommand(const string& command) {
 bool Client::sendMessage(MessageType type, const void* payload, uint32_t size) {
     MessageHeader header;
     header.type = type;
-    header.length = size;
-    header.timestamp = time(nullptr);
+    header.length = htonl(size);
+    header.timestamp = htobe64(time(nullptr));
 
     if (send(tcpSocket, &header, sizeof(header), MSG_NOSIGNAL) != static_cast<ssize_t>(sizeof(header))) {
         return false;
@@ -152,6 +175,7 @@ void Client::receiveMessages() {
             if (connected) cout << "\n[INFO] Server closed connection" << endl;
             break;
         }
+        header.length = ntohl(header.length);
         if (header.length > sizeof(buffer)) {
             cerr << "[ERROR] Message too large" << endl;
             break;
@@ -170,6 +194,7 @@ void Client::receiveMessages() {
         // 3. Decide by type, not by size
         if (header.type == MessageType::AUTH_RESPONSE) {
             AuthResponse* authResp = reinterpret_cast<AuthResponse*>(buffer);
+            token = be64toh(authResp->token);        // 0 if the login failed
             if (authResp->status == AuthStatus::SUCCESS) {
                 cout << "\n✓ Authentication successful! Role: ";
                 switch (authResp->role) {
