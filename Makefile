@@ -35,3 +35,9 @@ client: $(CLIENT_SRCS)
 clean:
 	rm -rf $(BIN_DIR)
 	@echo "✓ Cleaned"
+
+# Tests (GoogleTest: sudo apt install libgtest-dev)
+.PHONY: test
+test: $(BIN_DIR)
+	$(CXX) $(CXXFLAGS) tests/auth_test.cpp tests/server_test.cpp server/auth.cpp common/logger.cpp -o bin/tests -lgtest -lgtest_main $(LDFLAGS)
+	./bin/tests
